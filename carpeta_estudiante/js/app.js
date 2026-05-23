@@ -63,16 +63,41 @@ function obtenerDatosFormulario() {
 
 function validarRegistro(registro) {
   // TODO-EXAMEN 1:
-  // Esta funcion valida muy poco. Debes mejorarla.
   // Requisitos: campos vacios, cantidad numerica, cantidad negativa,
   // unidad obligatoria, responsable obligatorio y duplicados por fecha + producto.
+
+  if (!registro.fecha) {
+    return { ok: false, mensaje: "La fecha es obligatoria." };
+  }
 
   if (registro.producto === "") {
     return { ok: false, mensaje: "El producto es obligatorio." };
   }
 
-  // Falla intencional: no valida fecha, unidad, responsable ni duplicados.
-  // Falla intencional: permite texto como cantidad y cantidades negativas.
+  if (registro.unidad === "") {
+    return { ok: false, mensaje: "La unidad es obligatoria." };
+  }
+
+  if (registro.responsable === "") {
+    return { ok: false, mensaje: "El responsable es obligatorio." };
+  }
+
+  const cantidad = Number(registro.cantidad);
+  if (registro.cantidad === "" || Number.isNaN(cantidad)) {
+    return { ok: false, mensaje: "La cantidad debe ser un numero valido." };
+  }
+
+  if (cantidad < 0) {
+    return { ok: false, mensaje: "La cantidad no puede ser negativa." };
+  }
+
+  const existeDuplicado = registros.some(
+    (item) => item.fecha === registro.fecha && item.producto.toLowerCase() === registro.producto.toLowerCase()
+  );
+
+  if (existeDuplicado) {
+    return { ok: false, mensaje: "Ya existe un registro para esa fecha y producto." };
+  }
 
   return { ok: true, mensaje: "Registro valido." };
 }
@@ -86,7 +111,16 @@ function clasificarRegistro(registro) {
   // - warning: cantidad igual a 0 o mayor a 1000.
   // - ok: registro coherente.
 
-  if (registro.cantidad == 0) {
+  if (!registro.fecha || !registro.producto || !registro.unidad || !registro.responsable) {
+    return "error";
+  }
+
+  const cantidad = Number(registro.cantidad);
+  if (Number.isNaN(cantidad) || cantidad < 0) {
+    return "error";
+  }
+
+  if (cantidad === 0 || cantidad > 1000) {
     return "warning";
   }
 
@@ -129,13 +163,14 @@ function renderizarKPIs() {
   // El calculo del total esta mal porque puede concatenar textos.
   // Convierte cantidad a numero y suma solo registros validos.
 
-  const total = registros.reduce((acumulado, item) => acumulado + item.cantidad, 0);
-  const promedio = registros.length > 0 ? total / registros.length : 0;
+  const registrosValidos = registros.filter((item) => clasificarRegistro(item) === "ok");
+  const total = registrosValidos.reduce((acumulado, item) => acumulado + Number(item.cantidad), 0);
+  const promedio = registrosValidos.length > 0 ? total / registrosValidos.length : 0;
   const alertas = registros.filter((item) => clasificarRegistro(item) !== "ok").length;
 
   kpiRegistros.textContent = registros.length;
   kpiTotal.textContent = total;
-  kpiPromedio.textContent = promedio.toFixed ? promedio.toFixed(2) : promedio;
+  kpiPromedio.textContent = promedio.toFixed(2);
   kpiAlertas.textContent = alertas;
 }
 
@@ -163,18 +198,21 @@ function convertirCSV(texto) {
   // Esta conversion es incompleta. Debe ignorar encabezado, separar columnas,
   // limpiar espacios y construir objetos con fecha, producto, cantidad, unidad, responsable.
 
-  const lineas = texto.split("\n");
+  const lineas = texto.split("\n").map((linea) => linea.trim()).filter((linea) => linea !== "");
+  const [encabezado, ...datos] = lineas;
 
-  return lineas.map((linea) => {
-    const columnas = linea.split(",");
-    return {
-      fecha: columnas[0],
-      producto: columnas[1],
-      cantidad: columnas[2],
-      unidad: columnas[3],
-      responsable: columnas[4]
-    };
-  });
+  return datos
+    .map((linea) => {
+      const columnas = linea.split(",").map((col) => col.trim());
+      return {
+        fecha: columnas[0] || "",
+        producto: columnas[1] || "",
+        cantidad: columnas[2] || "",
+        unidad: columnas[3] || "",
+        responsable: columnas[4] || ""
+      };
+    })
+    .filter((item) => item.producto || item.fecha || item.cantidad || item.unidad || item.responsable);
 }
 
 async function cargarJSON() {
@@ -205,7 +243,14 @@ function renderizarInventario() {
     // TODO-EXAMEN 5:
     // Debe marcar como error el stock negativo y como advertencia el stock igual a cero.
     // Actualmente todos se muestran como correctos.
-    const estado = "ok";
+    let estado = "ok";
+    const stock = Number(item.stock);
+
+    if (Number.isNaN(stock) || stock < 0) {
+      estado = "error";
+    } else if (stock === 0) {
+      estado = "warning";
+    }
 
     const card = document.createElement("div");
     card.className = "inventory-item";
@@ -229,8 +274,15 @@ function cargarDesdeLocalStorage() {
   // Debe usar try/catch para evitar que la aplicacion se rompa.
 
   const datos = localStorage.getItem(STORAGE_KEY);
-  if (datos) {
-    registros = JSON.parse(datos);
+  if (!datos) return;
+
+  try {
+    const parsed = JSON.parse(datos);
+    registros = Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    console.warn("Datos locales dañados, se limpiaron los registros.", error);
+    registros = [];
+    localStorage.removeItem(STORAGE_KEY);
   }
 }
 
@@ -251,8 +303,17 @@ function exportarReporte() {
   // El reporte exportado esta incompleto.
   // Debe incluir registros, resumen, alertas y fecha de generacion.
 
+  const registrosValidos = registros.filter((item) => clasificarRegistro(item) === "ok");
   const reporte = {
-    registros: registros
+    fechaGeneracion: new Date().toISOString(),
+    registros: registros,
+    resumen: {
+      totalRegistros: registros.length,
+      registrosValidos: registrosValidos.length,
+      totalProduccion: registrosValidos.reduce((sum, item) => sum + Number(item.cantidad), 0),
+      promedioProduccion: registrosValidos.length > 0 ? registrosValidos.reduce((sum, item) => sum + Number(item.cantidad), 0) / registrosValidos.length : 0,
+      alertas: registros.filter((item) => clasificarRegistro(item) !== "ok").length
+    }
   };
 
   const blob = new Blob([JSON.stringify(reporte, null, 2)], { type: "application/json" });
